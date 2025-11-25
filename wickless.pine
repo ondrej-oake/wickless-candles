@@ -1,0 +1,372 @@
+//@version=5
+indicator("Wickless Candles", overlay=true, max_labels_count=500, max_lines_count=500, max_boxes_count=500)
+
+// ============================================================================
+// INPUTS
+// ============================================================================
+showBullishLabels = input.bool(true, "Show Bullish Wickless Labels", group="Display")
+showBearishLabels = input.bool(true, "Show Bearish Wickless Labels", group="Display")
+showFixCandles = input.bool(true, "Color Fix Candles", group="Display")
+colorBullishCandles = input.bool(true, "Color Bullish Wickless Candles", group="Display")
+colorBearishCandles = input.bool(true, "Color Bearish Wickless Candles", group="Display")
+
+bullishColor = input.color(color.new(color.green, 0), "Bullish Color", group="Colors")
+bearishColor = input.color(color.new(color.red, 0), "Bearish Color", group="Colors")
+fixColor = input.color(color.new(color.orange, 0), "Fix Candle Color", group="Colors")
+lineColor = input.color(color.new(color.yellow, 0), "Connection Line Color", group="Colors")
+labelTextColor = input.color(color.white, "Label Text Color", group="Colors")
+
+// Visual connection options
+connectionType = input.string("Lines", "Connection Type", options=["Lines", "Boxes", "IDs", "Lines + IDs"], group="Display")
+showUnfixedOnly = input.bool(false, "Show Only Unfixed Imbalances", group="Display")
+showFixTimeLabels = input.bool(true, "Show Fix Time on Lines", group="Display")
+fixTimeLabelFormat = input.string("Both", "Fix Time Label Format", options=["Bars", "Time", "Both"], group="Display")
+
+// Threshold for wickless detection (0.01% = 0.0001)
+threshold = input.float(0.0001, "Wickless Threshold (%)", minval=0, maxval=0.001, step=0.00001, group="Detection")
+
+// Statistics settings
+showStats = input.bool(true, "Show Statistics Table", group="Statistics")
+statsPosition = input.string("top_right", "Table Position", options=["top_left", "top_center", "top_right", "middle_left", "middle_center", "middle_right", "bottom_left", "bottom_center", "bottom_right"], group="Statistics")
+
+// Outlier filtering
+filterOutliers = input.bool(true, "Filter Outliers from Average", group="Statistics")
+maxBarsForAvg = input.int(100, "Max Bars for Average Calculation", minval=1, maxval=1000, group="Statistics")
+
+// ============================================================================
+// WICKLESS CANDLE DETECTION
+// ============================================================================
+isBullishWickless = close > open and low >= open * (1 - threshold)
+isBearishWickless = close < open and high <= open * (1 + threshold)
+isWickless = isBullishWickless or isBearishWickless
+
+// ============================================================================
+// TRACKING UNFIXED WICKLESS CANDLES
+// ============================================================================
+var array<float> unfixedBullishLows = array.new<float>()
+var array<int> unfixedBullishTimes = array.new<int>()
+var array<int> unfixedBullishBars = array.new<int>()
+var array<int> unfixedBullishIDs = array.new<int>()
+
+var array<float> unfixedBearishHighs = array.new<float>()
+var array<int> unfixedBearishTimes = array.new<int>()
+var array<int> unfixedBearishBars = array.new<int>()
+var array<int> unfixedBearishIDs = array.new<int>()
+
+var int wicklessCounter = 0
+
+// Track fix times for statistics
+var array<float> fixTimes = array.new<float>()  // Store time to fix (in milliseconds)
+var array<int> fixBars = array.new<int>()       // Store bars to fix
+
+// Track if current candle is a fix candle
+var bool isFixCandle = false
+var int fixedID = 0
+isFixCandle := false
+fixedID := 0
+
+// Helper function to format time
+formatTime(float timeMs) =>
+    minutes = timeMs / 60000
+    hours = minutes / 60
+    
+    if hours >= 1
+        str.tostring(math.round(hours * 10) / 10) + "h"
+    else
+        str.tostring(math.round(minutes)) + "m"
+
+// Add new wickless candles to tracking
+if barstate.isconfirmed
+    if isBullishWickless
+        wicklessCounter += 1
+        array.push(unfixedBullishLows, low)
+        array.push(unfixedBullishTimes, time)
+        array.push(unfixedBullishBars, bar_index)
+        array.push(unfixedBullishIDs, wicklessCounter)
+    
+    if isBearishWickless
+        wicklessCounter += 1
+        array.push(unfixedBearishHighs, high)
+        array.push(unfixedBearishTimes, time)
+        array.push(unfixedBearishBars, bar_index)
+        array.push(unfixedBearishIDs, wicklessCounter)
+
+// Check if current candle fixes any unfixed wickless candles
+if barstate.isconfirmed
+    // Check bullish wickless fixes
+    if array.size(unfixedBullishLows) > 0
+        for i = array.size(unfixedBullishLows) - 1 to 0
+            wicklessLow = array.get(unfixedBullishLows, i)
+            wicklessTime = array.get(unfixedBullishTimes, i)
+            wicklessBar = array.get(unfixedBullishBars, i)
+            wicklessID = array.get(unfixedBullishIDs, i)
+            
+            if time > wicklessTime
+                if low < wicklessLow
+                    isFixCandle := true
+                    fixedID := wicklessID
+                    
+                    // Calculate time to fix
+                    timeToFix = time - wicklessTime
+                    barsToFix = bar_index - wicklessBar
+                    array.push(fixTimes, timeToFix)
+                    array.push(fixBars, barsToFix)
+                    
+                    // Draw visual connection
+                    if connectionType == "Lines" or connectionType == "Lines + IDs"
+                        line.new(x1=wicklessTime, y1=wicklessLow, x2=time, y2=low, xloc=xloc.bar_time, color=lineColor, width=1, style=line.style_dashed)
+                        
+                        // Add time label on the line
+                        if showFixTimeLabels
+                            // Calculate midpoint
+                            midTime = math.round((wicklessTime + time) / 2)
+                            midPrice = (wicklessLow + low) / 2
+                            
+                            // Format label text
+                            labelText = ""
+                            if fixTimeLabelFormat == "Bars"
+                                labelText := str.tostring(barsToFix) + " bars"
+                            else if fixTimeLabelFormat == "Time"
+                                labelText := formatTime(timeToFix)
+                            else  // "Both"
+                                labelText := str.tostring(barsToFix) + " (" + formatTime(timeToFix) + ")"
+                            
+                            label.new(x=midTime, y=midPrice, text=labelText, xloc=xloc.bar_time, 
+                                     style=label.style_none, textcolor=lineColor, size=size.small)
+                    
+                    if connectionType == "Boxes"
+                        box.new(left=wicklessTime, top=wicklessLow, right=time, bottom=low, xloc=xloc.bar_time, border_color=lineColor, bgcolor=color.new(lineColor, 90), border_width=1)
+                        
+                        // Add time label in box
+                        if showFixTimeLabels
+                            midTime = math.round((wicklessTime + time) / 2)
+                            midPrice = (wicklessLow + low) / 2
+                            
+                            labelText = ""
+                            if fixTimeLabelFormat == "Bars"
+                                labelText := str.tostring(barsToFix)
+                            else if fixTimeLabelFormat == "Time"
+                                labelText := formatTime(timeToFix)
+                            else  // "Both"
+                                labelText := str.tostring(barsToFix) + " (" + formatTime(timeToFix) + ")"
+                            
+                            label.new(x=midTime, y=midPrice, text=labelText, xloc=xloc.bar_time, 
+                                     style=label.style_none, textcolor=lineColor, size=size.small)
+                    
+                    // Remove from tracking
+                    array.remove(unfixedBullishLows, i)
+                    array.remove(unfixedBullishTimes, i)
+                    array.remove(unfixedBullishBars, i)
+                    array.remove(unfixedBullishIDs, i)
+    
+    // Check bearish wickless fixes
+    if array.size(unfixedBearishHighs) > 0
+        for i = array.size(unfixedBearishHighs) - 1 to 0
+            wicklessHigh = array.get(unfixedBearishHighs, i)
+            wicklessTime = array.get(unfixedBearishTimes, i)
+            wicklessBar = array.get(unfixedBearishBars, i)
+            wicklessID = array.get(unfixedBearishIDs, i)
+            
+            if time > wicklessTime
+                if high > wicklessHigh
+                    isFixCandle := true
+                    fixedID := wicklessID
+                    
+                    // Calculate time to fix
+                    timeToFix = time - wicklessTime
+                    barsToFix = bar_index - wicklessBar
+                    array.push(fixTimes, timeToFix)
+                    array.push(fixBars, barsToFix)
+                    
+                    // Draw visual connection
+                    if connectionType == "Lines" or connectionType == "Lines + IDs"
+                        line.new(x1=wicklessTime, y1=wicklessHigh, x2=time, y2=high, xloc=xloc.bar_time, color=lineColor, width=1, style=line.style_dashed)
+                        
+                        // Add time label on the line
+                        if showFixTimeLabels
+                            midTime = math.round((wicklessTime + time) / 2)
+                            midPrice = (wicklessHigh + high) / 2
+                            
+                            labelText = ""
+                            if fixTimeLabelFormat == "Bars"
+                                labelText := str.tostring(barsToFix) + " bars"
+                            else if fixTimeLabelFormat == "Time"
+                                labelText := formatTime(timeToFix)
+                            else  // "Both"
+                                labelText := str.tostring(barsToFix) + " (" + formatTime(timeToFix) + ")"
+                            
+                            label.new(x=midTime, y=midPrice, text=labelText, xloc=xloc.bar_time, 
+                                     style=label.style_none, textcolor=lineColor, size=size.small)
+                    
+                    if connectionType == "Boxes"
+                        box.new(left=wicklessTime, top=wicklessHigh, right=time, bottom=high, xloc=xloc.bar_time, border_color=lineColor, bgcolor=color.new(lineColor, 90), border_width=1)
+                        
+                        // Add time label in box
+                        if showFixTimeLabels
+                            midTime = math.round((wicklessTime + time) / 2)
+                            midPrice = (wicklessHigh + high) / 2
+                            
+                            labelText = ""
+                            if fixTimeLabelFormat == "Bars"
+                                labelText := str.tostring(barsToFix)
+                            else if fixTimeLabelFormat == "Time"
+                                labelText := formatTime(timeToFix)
+                            else  // "Both"
+                                labelText := str.tostring(barsToFix) + " (" + formatTime(timeToFix) + ")"
+                            
+                            label.new(x=midTime, y=midPrice, text=labelText, xloc=xloc.bar_time, 
+                                     style=label.style_none, textcolor=lineColor, size=size.small)
+                    
+                    // Remove from tracking
+                    array.remove(unfixedBearishHighs, i)
+                    array.remove(unfixedBearishTimes, i)
+                    array.remove(unfixedBearishBars, i)
+                    array.remove(unfixedBearishIDs, i)
+
+// ============================================================================
+// LABELS
+// ============================================================================
+if isBullishWickless and showBullishLabels 
+    labelText = connectionType == "IDs" or connectionType == "Lines + IDs" ? str.tostring(wicklessCounter) : "↑"
+    label.new(bar_index, low, labelText, style=label.style_label_up, color=bullishColor, textcolor=labelTextColor, size=size.normal)
+
+if isBearishWickless and showBearishLabels
+    labelText = connectionType == "IDs" or connectionType == "Lines + IDs" ? str.tostring(wicklessCounter) : "↓"
+    label.new(bar_index, high, labelText, style=label.style_label_down, color=bearishColor, textcolor=labelTextColor, size=size.normal)
+
+if isFixCandle and showFixCandles
+    labelText = connectionType == "IDs" or connectionType == "Lines + IDs" ? "FIX #" + str.tostring(fixedID) : "✓"
+    label.new(bar_index, high, labelText, style=label.style_label_down, color=fixColor, textcolor=labelTextColor, size=size.normal)
+
+// ============================================================================
+// DRAW UNFIXED IMBALANCE ZONES
+// ============================================================================
+if showUnfixedOnly and barstate.islast
+    if array.size(unfixedBullishLows) > 0
+        for i = 0 to array.size(unfixedBullishLows) - 1
+            wicklessLow = array.get(unfixedBullishLows, i)
+            wicklessTime = array.get(unfixedBullishTimes, i)
+            box.new(left=wicklessTime, top=wicklessLow, right=time, bottom=wicklessLow - (wicklessLow * 0.001), xloc=xloc.bar_time, border_color=color.new(bullishColor, 70), bgcolor=color.new(bullishColor, 90), extend=extend.right)
+    
+    if array.size(unfixedBearishHighs) > 0
+        for i = 0 to array.size(unfixedBearishHighs) - 1
+            wicklessHigh = array.get(unfixedBearishHighs, i)
+            wicklessTime = array.get(unfixedBearishTimes, i)
+            box.new(left=wicklessTime, top=wicklessHigh + (wicklessHigh * 0.001), right=time, bottom=wicklessHigh, xloc=xloc.bar_time, border_color=color.new(bearishColor, 70), bgcolor=color.new(bearishColor, 90), extend=extend.right)
+
+// ============================================================================
+// CANDLE COLORING
+// ============================================================================
+candleColor = color.new(color.white, 90)
+if colorBullishCandles and isBullishWickless
+    candleColor := bullishColor
+else if colorBearishCandles and isBearishWickless
+    candleColor := bearishColor
+else if showFixCandles and isFixCandle
+    candleColor := fixColor
+
+barcolor(candleColor)
+
+// ============================================================================
+// STATISTICS TABLE
+// ============================================================================
+var int bullishCount = 0
+var int bearishCount = 0
+var int fixCount = 0
+var int totalBars = 0
+
+if barstate.isconfirmed
+    totalBars += 1
+    if isBullishWickless
+        bullishCount += 1
+    if isBearishWickless
+        bearishCount += 1
+    if isFixCandle
+        fixCount += 1
+
+if showStats and barstate.islast
+    var table statsTable = table.new(position=statsPosition == "top_left" ? position.top_left : statsPosition == "top_center" ? position.top_center : statsPosition == "top_right" ? position.top_right : statsPosition == "middle_left" ? position.middle_left : statsPosition == "middle_center" ? position.middle_center : statsPosition == "middle_right" ? position.middle_right : statsPosition == "bottom_left" ? position.bottom_left : statsPosition == "bottom_center" ? position.bottom_center : position.bottom_right, columns=2, rows=9, bgcolor=color.new(color.gray, 50), border_width=1)
+    
+    table.clear(statsTable, 0, 0, 1, 8)
+    
+    // Header
+    table.cell(statsTable, 0, 0, "Wickless Candles", text_color=color.white, text_size=size.normal, bgcolor=color.new(color.blue, 70))
+    table.merge_cells(statsTable, 0, 0, 1, 0)
+    
+    // Bullish count
+    table.cell(statsTable, 0, 1, "Bullish:", text_color=color.white, text_size=size.small, text_halign=text.align_left)
+    table.cell(statsTable, 1, 1, str.tostring(bullishCount), text_color=bullishColor, text_size=size.small, text_halign=text.align_right)
+    
+    // Bearish count
+    table.cell(statsTable, 0, 2, "Bearish:", text_color=color.white, text_size=size.small, text_halign=text.align_left)
+    table.cell(statsTable, 1, 2, str.tostring(bearishCount), text_color=bearishColor, text_size=size.small, text_halign=text.align_right)
+    
+    // Fix count
+    table.cell(statsTable, 0, 3, "Fixed:", text_color=color.white, text_size=size.small, text_halign=text.align_left)
+    table.cell(statsTable, 1, 3, str.tostring(fixCount), text_color=fixColor, text_size=size.small, text_halign=text.align_right)
+
+    // Unfixed count
+    unfixedCount = array.size(unfixedBullishLows) + array.size(unfixedBearishHighs)
+    table.cell(statsTable, 0, 4, "Unfixed:", text_color=color.white, text_size=size.small, text_halign=text.align_left)
+    table.cell(statsTable, 1, 4, str.tostring(unfixedCount), text_color=color.yellow, text_size=size.small, text_halign=text.align_right)
+
+    // Percentage
+    totalWickless = bullishCount + bearishCount
+    percentage = totalBars > 0 ? (totalWickless / totalBars) * 100 : 0
+    table.cell(statsTable, 0, 5, "Percentage:", text_color=color.white, text_size=size.small, text_halign=text.align_left)
+    table.cell(statsTable, 1, 5, str.tostring(percentage, "#.##") + "%", text_color=color.yellow, text_size=size.small, text_halign=text.align_right)
+    
+    // Average time to fix (with outlier filtering)
+    if array.size(fixTimes) > 0
+        // Filter outliers if enabled
+        var array<float> filteredTimes = array.new<float>()
+        array.clear(filteredTimes)
+        
+        int includedCount = 0
+        int excludedCount = 0
+        
+        if filterOutliers
+            for i = 0 to array.size(fixBars) - 1
+                bars = array.get(fixBars, i)
+                if bars <= maxBarsForAvg
+                    array.push(filteredTimes, array.get(fixTimes, i))
+                    includedCount += 1
+                else
+                    excludedCount += 1
+        else
+            for i = 0 to array.size(fixTimes) - 1
+                array.push(filteredTimes, array.get(fixTimes, i))
+                includedCount += 1
+        
+        if array.size(filteredTimes) > 0
+            avgTimeMs = array.avg(filteredTimes)
+            
+            // Calculate average in bars
+            avgBars = math.round(avgTimeMs / (timeframe.in_seconds(timeframe.period) * 1000))
+            
+            // Row 6: Avg Fix (Bars)
+            barsLabel = filterOutliers ? "Avg Fix (Bars)*:" : "Avg Fix (Bars):"
+            table.cell(statsTable, 0, 6, barsLabel, text_color=color.white, text_size=size.small, text_halign=text.align_left)
+            table.cell(statsTable, 1, 6, str.tostring(avgBars), text_color=color.aqua, text_size=size.small, text_halign=text.align_right)
+            
+            // Row 7: Avg Fix (Time)
+            table.cell(statsTable, 0, 7, "Avg Fix (Time):", text_color=color.white, text_size=size.small, text_halign=text.align_left)
+            table.cell(statsTable, 1, 7, formatTime(avgTimeMs), text_color=color.aqua, text_size=size.small, text_halign=text.align_right)
+            
+            // Show excluded count if filtering is enabled
+            if filterOutliers and excludedCount > 0
+                table.cell(statsTable, 0, 8, "Excluded:", text_color=color.white, text_size=size.small, text_halign=text.align_left)
+                table.cell(statsTable, 1, 8, str.tostring(excludedCount) + " (>" + str.tostring(maxBarsForAvg) + ")", text_color=color.gray, text_size=size.small, text_halign=text.align_right)
+
+// ============================================================================
+// ALERTS
+// ============================================================================
+alertcondition(isBullishWickless, title="Bullish Wickless Candle", message="Bullish wickless candle detected on {{ticker}} at {{close}}")
+alertcondition(isBearishWickless, title="Bearish Wickless Candle", message="Bearish wickless candle detected on {{ticker}} at {{close}}")
+alertcondition(isWickless, title="Any Wickless Candle", message="Wickless candle detected on {{ticker}}")
+
+// ============================================================================
+// PLOTS (for debugging)
+// ============================================================================
+plotshape(isBullishWickless, title="Bullish Wickless", style=shape.triangleup, location=location.belowbar, color=bullishColor, size=size.small)
+plotshape(isBearishWickless, title="Bearish Wickless", style=shape.triangledown, location=location.abovebar, color=bearishColor, size=size.small)
